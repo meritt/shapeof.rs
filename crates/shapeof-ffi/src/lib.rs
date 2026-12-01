@@ -202,26 +202,23 @@ mod tests {
     #[test]
     fn allocated_report_owns_its_output() {
         let len = size_of::<shapeof_report>();
-        let storage = shapeof_alloc(len);
-        #[expect(clippy::cast_ptr_alignment, reason = "shapeof_alloc uses the report alignment")]
-        let out = storage.cast::<shapeof_report>();
-        assert!(!out.is_null());
+        let out = ptr::NonNull::new(shapeof_alloc(len)).expect("allocates a report").cast::<shapeof_report>();
         assert!(out.is_aligned());
         assert!(shapeof_alloc(0).is_null());
         // SAFETY: input is null, and out has the size and alignment of a report.
         unsafe {
             shapeof_infer(ptr::null(), 0, SHAPEOF_PLAIN, ptr::null_mut());
-            shapeof_infer(ptr::null(), 3 * MAX_INPUT_UTF16 + 1, SHAPEOF_PLAIN, out);
-            assert_eq!((*out).status, SHAPEOF_INVALID_ARGUMENT);
-            shapeof_report_free(out);
-            shapeof_infer(ptr::null(), 0, SHAPEOF_PLAIN, out);
-            assert_eq!((*out).status, SHAPEOF_OK);
-            assert!(!(*out).data.is_null());
-            shapeof_report_free(out);
-            assert!((*out).data.is_null());
-            assert_eq!((*out).len, 0);
-            shapeof_report_free(out);
-            shapeof_dealloc(storage, len);
+            shapeof_infer(ptr::null(), 3 * MAX_INPUT_UTF16 + 1, SHAPEOF_PLAIN, out.as_ptr());
+            assert_eq!(out.as_ref().status, SHAPEOF_INVALID_ARGUMENT);
+            shapeof_report_free(out.as_ptr());
+            shapeof_infer(ptr::null(), 0, SHAPEOF_PLAIN, out.as_ptr());
+            assert_eq!(out.as_ref().status, SHAPEOF_OK);
+            assert!(!out.as_ref().data.is_null());
+            shapeof_report_free(out.as_ptr());
+            assert!(out.as_ref().data.is_null());
+            assert_eq!(out.as_ref().len, 0);
+            shapeof_report_free(out.as_ptr());
+            shapeof_dealloc(out.as_ptr().cast(), len);
         }
     }
 }
