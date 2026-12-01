@@ -1,11 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+default-members = ["crates/shapeof-core", "crates/shapeof-ffi"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100.1"
 license = "MIT"
 authors = ["Alexey Simonenko <alexey@simonenko.dev>"]
 repository = "https://github.com/meritt/shapeof.rs"
@@ -34,6 +35,3 @@ missing_panics_doc = "allow"
 [profile.release]
 lto = true
 codegen-units = 1
-
-[profile.test]
-opt-level = 3
