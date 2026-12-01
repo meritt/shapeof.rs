@@ -1,11 +1,13 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 use std::{env, fs};
 
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: cargo xtask header [--check] | wasm | xcframework | dist [<dir>] | pin [--check] [<dir>]";
+const USAGE: &str =
+    "usage: cargo xtask header [--check] | wasm | xcframework | dist [--pin] [<dir>] | pin [--check] [<dir-or-zip>]";
 
 const NAME: &str = "shapeof";
 
@@ -17,7 +19,7 @@ const BINARYEN: &str = "133";
 
 const WASM_OPT_FLAGS: [&str; 3] = ["-O3", "--strip-debug", "--strip-producers"];
 
-const MACOS: &str = "26.0";
+const MACOS: &str = "27.0";
 
 const APPLE_TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
@@ -31,10 +33,12 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["header"] => header(false),
         ["header", "--check"] => header(true),
-        ["wasm"] => wasm().map(drop),
-        ["xcframework"] => xcframework().map(drop),
-        ["dist"] => dist(None),
-        ["dist", dir] => dist(Some(Path::new(dir))),
+        ["wasm"] => workspace().and_then(|w| wasm(&w)).map(drop),
+        ["xcframework"] => workspace().and_then(|w| xcframework(&w)).map(drop),
+        ["dist"] => dist(None, false),
+        ["dist", "--pin"] => dist(None, true),
+        ["dist", "--pin", dir] => dist(Some(Path::new(dir)), true),
+        ["dist", dir] => dist(Some(Path::new(dir)), false),
         ["pin"] => pin(false, None),
         ["pin", "--check"] => pin(true, None),
         ["pin", "--check", dir] => pin(true, Some(Path::new(dir))),
@@ -71,9 +75,9 @@ fn header(check: bool) -> Result {
     Ok(())
 }
 
-fn wasm() -> Result<PathBuf> {
+fn wasm(workspace: &Workspace) -> Result<PathBuf> {
     let root = root();
-    let version = version()?;
+    let version = &workspace.version;
     let pkg = root.join("packages/npm");
     let manifest = pkg.join("package.json");
     let npm: Value = serde_json::from_slice(&fs::read(&manifest).map_err(at(manifest.display()))?)
@@ -88,10 +92,10 @@ fn wasm() -> Result<PathBuf> {
         return Err(format!("{} is {found}, the package is built with binaryen {BINARYEN}", opt.display()));
     }
 
-    run(cargo().args([
+    run(workspace.release_cargo()?.args([
         "build",
         "-p",
-        &format!("{NAME}-ffi"),
+        "shapeof-ffi",
         "--release",
         "--locked",
         "--target",
@@ -101,7 +105,7 @@ fn wasm() -> Result<PathBuf> {
     fresh_dir(&out)?;
     run(Command::new(&opt)
         .args(WASM_OPT_FLAGS)
-        .arg(root.join(format!("target/wasm32-unknown-unknown/release/{NAME}_ffi.wasm")))
+        .arg(workspace.target.join(format!("wasm32-unknown-unknown/release/{NAME}_ffi.wasm")))
         .arg("-o")
         .arg(out.join(format!("{NAME}.wasm"))))?;
     copy(&manifest, &out.join("package.json"))?;
@@ -116,12 +120,12 @@ fn wasm() -> Result<PathBuf> {
     Ok(out)
 }
 
-fn xcframework() -> Result<PathBuf> {
+fn xcframework(workspace: &Workspace) -> Result<PathBuf> {
     let root = root();
     header(true)?;
     let mut libraries = Vec::new();
     for target in APPLE_TARGETS {
-        run(cargo().env("MACOSX_DEPLOYMENT_TARGET", MACOS).args([
+        run(workspace.release_cargo()?.env("MACOSX_DEPLOYMENT_TARGET", MACOS).args([
             "build",
             "-p",
             &format!("{NAME}-ffi"),
@@ -130,13 +134,11 @@ fn xcframework() -> Result<PathBuf> {
             "--target",
             target,
         ]))?;
-        libraries.push(root.join(format!("target/{target}/release/lib{NAME}_ffi.a")));
+        libraries.push(workspace.target.join(format!("{target}/release/lib{NAME}_ffi.a")));
     }
 
     let work = root.join("target/staging/xcframework");
     fresh_dir(&work)?;
-    // Headers in a directory named after the module, so that another XCFramework in the same app
-    // does not collide with this one's module.modulemap.
     let headers = work.join(format!("include/{PRODUCT}FFI"));
     let include = root.join(format!("crates/{NAME}-ffi/include"));
     for file in [format!("{NAME}.h"), "module.modulemap".to_owned()] {
@@ -160,22 +162,29 @@ fn xcframework() -> Result<PathBuf> {
     Ok(framework)
 }
 
-fn dist(dir: Option<&Path>) -> Result {
+fn dist(dir: Option<&Path>, update_pin: bool) -> Result {
     let root = root();
-    let version = version()?;
-    let dest = dir_or_default(dir, &version)?;
+    let workspace = workspace()?;
+    let version = &workspace.version;
+    let xcode_info = capture(Command::new("xcodebuild").arg("-version"))?;
+    let xcode = xcode_info.lines().next().unwrap_or_default();
+    let expected = format!("Xcode {}", include_str!("../../.xcode-version").trim());
+    if xcode != expected {
+        return Err(format!("release packaging requires {expected}, found {xcode}"));
+    }
+    let dest = dir_or_default(dir, version)?;
     if dest.exists() && fs::read_dir(&dest).map_err(at(dest.display()))?.next().is_some() {
         return Err(format!("{} is not empty", dest.display()));
     }
     let out = root.join("target/staging/release");
     fresh_dir(&out)?;
 
-    let module = wasm()?;
-    let framework = xcframework()?;
+    swift_version(version, update_pin)?;
+    let module = wasm(&workspace)?;
+    let framework = xcframework(&workspace)?;
 
     let npm = format!("{NAME}-v{version}-npm.tgz");
-    let xcf = format!("{NAME}-v{version}-xcframework.zip");
-    // pnpm writes a lockfile where it runs, so it packs a copy rather than dist.
+    let xcf = workspace.xcframework_zip();
     let staged = root.join("target/staging/npm");
     fresh_dir(&staged)?;
     copy(&module, &staged)?;
@@ -189,17 +198,9 @@ fn dist(dir: Option<&Path>) -> Result {
     check_npm(&out.join(&npm))?;
     check_swift(&out.join(&xcf))?;
 
-    let sums = capture(Command::new("shasum").args(["-a", "256", &npm, &xcf]).current_dir(&out))?;
-    write(&out.join("SHA256SUMS"), &format!("{sums}\n"))?;
-    let sha = |name: &str| -> Result<String> {
-        sums.lines()
-            .find_map(|line| line.strip_suffix(name).map(|hash| hash.trim().to_owned()))
-            .ok_or_else(|| format!("no SHA-256 for {name}"))
-    };
-    let checksum = capture(Command::new("swift").args(["package", "compute-checksum"]).arg(out.join(&xcf)))?;
-    if checksum != sha(&xcf)? {
-        return Err(format!("swift package compute-checksum {xcf} is {checksum}, not its SHA-256"));
-    }
+    let npm_sha = sha256(&out.join(&npm))?;
+    let checksum = archive_checksum(&out.join(&xcf))?;
+    write(&out.join("SHA256SUMS"), &format!("{npm_sha}  {npm}\n{checksum}  {xcf}\n"))?;
     let size = |name: &str| fs::metadata(out.join(name)).map(|m| m.len()).map_err(at(out.join(name).display()));
     let git = |args: &[&str]| capture(Command::new("git").args(args).current_dir(&root));
 
@@ -209,7 +210,7 @@ fn dist(dir: Option<&Path>) -> Result {
             "product": "npm",
             "package": NPM,
             "size": size(&npm)?,
-            "sha256": sha(&npm)?,
+            "sha256": npm_sha,
         },
         {
             "name": xcf,
@@ -219,14 +220,14 @@ fn dist(dir: Option<&Path>) -> Result {
             "macos": MACOS,
             "header": format!("{NAME}.h"),
             "size": size(&xcf)?,
-            "sha256": sha(&xcf)?,
+            "sha256": checksum,
             "swiftpm_checksum": checksum,
         },
     ]);
     let tools = json!({
-        "rustc": capture(Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())).arg("-V").current_dir(&root))?,
+        "rustc": capture(rustc().arg("-V"))?,
         "binaryen": BINARYEN,
-        "xcode": capture(Command::new("xcodebuild").arg("-version"))?.lines().next().unwrap_or_default(),
+        "xcode": xcode,
         "node": capture(Command::new("node").arg("--version"))?,
         "pnpm": capture(Command::new("pnpm").arg("--version"))?,
     });
@@ -245,6 +246,9 @@ fn dist(dir: Option<&Path>) -> Result {
     for name in [npm.as_str(), &xcf, "SHA256SUMS", "release-manifest.json"] {
         copy(&out.join(name), &dest.join(name))?;
     }
+    if update_pin {
+        set_pin(&workspace, &dest.join(&xcf), &checksum, false)?;
+    }
     println!("{}", dest.display());
     Ok(())
 }
@@ -254,7 +258,10 @@ fn check_npm(tgz: &Path) -> Result {
     let consumer = root.join("target/staging/consumer/npm");
     fresh_dir(&consumer)?;
     write(&consumer.join("package.json"), "{ \"private\": true, \"type\": \"module\" }\n")?;
-    run(Command::new("pnpm").args(["add", "--offline", "--ignore-scripts"]).arg(tgz).current_dir(&consumer))?;
+    run(Command::new("pnpm")
+        .args(["add", "--save-dev", "--offline", "--ignore-scripts"])
+        .arg(tgz)
+        .current_dir(&consumer))?;
     run(Command::new("node")
         .args(["--test", "packages/npm/test/"])
         .env(format!("{}_PACKAGE", NAME.to_uppercase()), &consumer)
@@ -265,10 +272,11 @@ fn check_swift(zip: &Path) -> Result {
     let root = root();
     let consumer = root.join("target/staging/consumer/swift");
     fresh_dir(&consumer)?;
-    // A path dependency takes its identity from the directory name, as a URL one from the
-    // repository's.
     let package = consumer.join(format!("{NAME}.rs"));
-    copy(&root.join("Package.swift"), &package.join("Package.swift"))?;
+    let manifest = root.join("Package.swift");
+    let swift = fs::read_to_string(&manifest).map_err(at(manifest.display()))?;
+    let release = release_line(&swift)?;
+    write(&package.join("Package.swift"), &swift.replacen(release, &format!("{RELEASE_LINE}nil"), 1))?;
     for item in ["Sources", "Tests"] {
         copy(&root.join("packages/swift").join(item), &package.join("packages/swift").join(item))?;
     }
@@ -280,14 +288,15 @@ fn check_swift(zip: &Path) -> Result {
         .env(format!("{}_CORPUS", NAME.to_uppercase()), root.join(CORPUS)))?;
 
     let app = consumer.join("app");
+    let tools = swift.lines().next().unwrap_or_default();
     write(
         &app.join("Package.swift"),
         &format!(
-            "// swift-tools-version: 6.2\n\
+            "{tools}\n\
              import PackageDescription\n\n\
              let package = Package(\n\
              \x20   name: \"App\",\n\
-             \x20   platforms: [.macOS(.v26)],\n\
+             \x20   platforms: [.macOS(\"{MACOS}\")],\n\
              \x20   dependencies: [.package(path: \"../{NAME}.rs\")],\n\
              \x20   targets: [.executableTarget(name: \"App\", dependencies: [.product(name: \"{PRODUCT}\", package: \"{NAME}.rs\")])]\n\
              )\n"
@@ -299,45 +308,77 @@ fn check_swift(zip: &Path) -> Result {
 
 const RELEASE_LINE: &str = "let release: (url: String, checksum: String)? = ";
 
+fn release_line(swift: &str) -> Result<&str> {
+    single(swift.lines().filter(|line| line.starts_with(RELEASE_LINE)), "release pin in Package.swift")
+}
+
+fn single<T>(mut items: impl Iterator<Item = T>, what: &str) -> Result<T> {
+    match (items.next(), items.next()) {
+        (Some(item), None) => Ok(item),
+        _ => Err(format!("expected exactly one {what}")),
+    }
+}
+
 fn pin(check: bool, dir: Option<&Path>) -> Result {
-    let root = root();
-    let version = version()?;
-    let dir = dir_or_default(dir, &version)?;
+    let workspace = workspace()?;
+    let dir = dir_or_default(dir, &workspace.version)?;
+    let name = workspace.xcframework_zip();
+    if dir.is_file() {
+        if dir.file_name() != Some(name.as_ref()) {
+            return Err(format!("expected {name}, got {}", dir.display()));
+        }
+        return set_pin(&workspace, &dir, &archive_checksum(&dir)?, check);
+    }
+    let archive = dir.join(&name);
+    let checksum = archive_checksum(&archive)?;
     let path = dir.join("release-manifest.json");
     let manifest: Value =
         serde_json::from_slice(&fs::read(&path).map_err(at(path.display()))?).map_err(at(path.display()))?;
-    if manifest["version"] != version.as_str() {
-        return Err(format!("{} is not a set of version {version}", dir.display()));
+    let files = manifest["files"].as_array().ok_or("release manifest has no files")?;
+    let frameworks = files.iter().filter(|entry| entry["product"] == "xcframework");
+    let entry = single(frameworks, "xcframework in the release manifest")?;
+    if manifest["name"] != NAME
+        || manifest["version"] != workspace.version
+        || entry["name"] != name
+        || entry["sha256"] != checksum
+        || entry["swiftpm_checksum"] != checksum
+    {
+        return Err(format!("{} does not identify {}", path.display(), archive.display()));
     }
-    let file = manifest["files"]
-        .as_array()
-        .and_then(|files| files.iter().find(|f| f["product"] == "xcframework"))
-        .ok_or_else(|| format!("{} lists no xcframework", dir.display()))?;
-    let (Some(name), Some(sha), Some(checksum)) =
-        (file["name"].as_str(), file["sha256"].as_str(), file["swiftpm_checksum"].as_str())
-    else {
-        return Err(format!("{} has an incomplete xcframework entry", dir.display()));
-    };
-    if sha != checksum {
-        return Err(format!("{name}: SwiftPM checksum {checksum} is not its SHA-256 {sha}"));
+    set_pin(&workspace, &archive, &checksum, check)
+}
+
+fn sha256(path: &Path) -> Result<String> {
+    let output = capture(Command::new("shasum").args(["-a", "256"]).arg(path))?;
+    output.split_whitespace().next().map(str::to_owned).ok_or_else(|| format!("no SHA-256 for {}", path.display()))
+}
+
+fn archive_checksum(archive: &Path) -> Result<String> {
+    let checksum = sha256(archive)?;
+    let swift = capture(Command::new("swift").args(["package", "compute-checksum"]).arg(archive))?;
+    if swift != checksum {
+        return Err(format!("SwiftPM checksum differs from the SHA-256 of {}", archive.display()));
     }
-    let repository = metadata_field("repository")?;
+    Ok(checksum)
+}
+
+fn set_pin(workspace: &Workspace, archive: &Path, checksum: &str, check: bool) -> Result {
+    let version = &workspace.version;
+    let name = workspace.xcframework_zip();
+    let repository = &workspace.repository;
     let value = format!(
         "(url: {}, checksum: {})",
         Value::from(format!("{repository}/releases/download/v{version}/{name}")),
         Value::from(checksum)
     );
 
-    let path = root.join("Package.swift");
+    let path = root().join("Package.swift");
     let swift = fs::read_to_string(&path).map_err(at(path.display()))?;
-    let lines: Vec<&str> = swift.lines().filter(|line| line.starts_with(RELEASE_LINE)).collect();
-    let [current] = lines.as_slice() else {
-        return Err(format!("Package.swift must hold one line starting `{RELEASE_LINE}`"));
-    };
+    let current = release_line(&swift)?;
     let wanted = format!("{RELEASE_LINE}{value}");
     if check {
-        if *current != wanted {
-            return Err(format!("Package.swift does not name {name} of {}: run `cargo xtask pin`", dir.display()));
+        if current != wanted {
+            return Err(format!("Package.swift does not pin {} at {checksum}", archive.display()));
         }
         return Ok(());
     }
@@ -372,7 +413,6 @@ fn zip(item: &Path, to: &Path) -> Result {
         fs::remove_file(to).map_err(at(to.display()))?;
     }
     let mut command = Command::new("zip");
-    // ZIP stores local time: one zone keeps the fixed time one value.
     command.args(["-X", "-D", "-q", "-@"]).arg(to).current_dir(parent).env("TZ", "UTC");
     eprintln!("+ {}", show(&command));
     let mut child = command.stdin(Stdio::piped()).spawn().map_err(at("zip"))?;
@@ -385,8 +425,7 @@ fn zip(item: &Path, to: &Path) -> Result {
 
 fn normalize(path: &Path, relative: &Path, entries: &mut Vec<PathBuf>) -> Result {
     use std::os::unix::fs::PermissionsExt as _;
-    // 2000-01-01T00:00:00Z: ZIP times start in 1980.
-    const TIME: u64 = 946_684_800;
+    const YEAR_2000: u64 = 946_684_800;
     let meta = fs::symlink_metadata(path).map_err(at(path.display()))?;
     if meta.is_dir() {
         for entry in fs::read_dir(path).map_err(at(path.display()))? {
@@ -402,7 +441,7 @@ fn normalize(path: &Path, relative: &Path, entries: &mut Vec<PathBuf>) -> Result
     fs::File::options()
         .write(true)
         .open(path)
-        .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(TIME)))
+        .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(YEAR_2000)))
         .map_err(at(path.display()))?;
     entries.push(relative.to_path_buf());
     Ok(())
@@ -412,20 +451,71 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask sits in the workspace root").to_path_buf()
 }
 
-fn version() -> Result<String> {
-    metadata_field("version")
+struct Workspace {
+    version: String,
+    repository: String,
+    target: PathBuf,
 }
 
-fn metadata_field(key: &str) -> Result<String> {
+fn workspace() -> Result<Workspace> {
     let text = capture(cargo().args(["metadata", "--format-version", "1", "--no-deps", "--locked"]))?;
     let metadata: Value = serde_json::from_str(&text).map_err(|e| format!("cargo metadata: {e}"))?;
-    let core = format!("{NAME}-core");
-    metadata["packages"]
+    let core = metadata["packages"]
         .as_array()
-        .and_then(|packages| packages.iter().find(|p| p["name"] == core.as_str()))
-        .and_then(|p| p[key].as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("cargo metadata has no {key} of {core}"))
+        .and_then(|packages| packages.iter().find(|p| p["name"] == "shapeof-core"))
+        .ok_or("cargo metadata has no shapeof-core")?;
+    Ok(Workspace {
+        version: core["version"].as_str().ok_or("missing crate version")?.to_owned(),
+        repository: core["repository"].as_str().ok_or("missing crate repository")?.to_owned(),
+        target: PathBuf::from(metadata["target_directory"].as_str().ok_or("missing Cargo target_directory")?),
+    })
+}
+
+impl Workspace {
+    fn xcframework_zip(&self) -> String {
+        format!("{NAME}-v{}-xcframework.zip", self.version)
+    }
+
+    fn release_cargo(&self) -> Result<Command> {
+        let sysroot = capture(rustc().args(["--print", "sysroot"]))?;
+        let version = capture(rustc().arg("-vV"))?;
+        let commit = version.lines().find_map(|v| v.strip_prefix("commit-hash: ")).ok_or("missing rustc commit")?;
+        let home = env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+            .ok_or("missing Cargo home")?;
+        let flags = [
+            format!("--remap-path-prefix={}=/shapeof", root().display()),
+            format!("--remap-path-prefix={}=/cargo", home.display()),
+            format!("--remap-path-prefix={}=/target", self.target.display()),
+            format!("--remap-path-prefix={sysroot}/lib/rustlib/src/rust=/rustc/{commit}"),
+        ];
+        let mut command = cargo();
+        command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f")).env("ZERO_AR_DATE", "1");
+        Ok(command)
+    }
+}
+
+fn swift_version(version: &str, update: bool) -> Result {
+    let path = root().join("packages/swift/Sources/ShapeOf/ShapeOf.swift");
+    let swift = fs::read_to_string(&path).map_err(at(path.display()))?;
+    let prefix = "static let expectedVersion = ";
+    let lines = swift.lines().map(str::trim_start).filter(|line| line.starts_with(prefix));
+    let current = single(lines, "Swift expectedVersion")?;
+    let wanted = format!("{prefix}\"{version}\"");
+    if current == wanted {
+        return Ok(());
+    }
+    if !update {
+        return Err(format!("Swift expectedVersion differs from {version}: run `cargo xtask dist --pin`"));
+    }
+    write(&path, &swift.replacen(current, &wanted, 1))
+}
+
+fn rustc() -> Command {
+    let mut command = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+    command.current_dir(root());
+    command
 }
 
 fn cargo() -> Command {

@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 import Foundation
 import PackageDescription
 
@@ -16,7 +16,7 @@ if FileManager.default.fileExists(atPath: Context.packageDirectory + "/" + local
 
 let package = Package(
     name: "ShapeOf",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v27)],
     products: [
         .library(name: "ShapeOf", targets: ["ShapeOf"]),
     ],
