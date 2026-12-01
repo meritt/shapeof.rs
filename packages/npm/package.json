@@ -1,6 +1,6 @@
 {
   "name": "@meritt/shapeof-wasm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Infers JSON Schema 2020-12 from examples of JSON, loose JSON or JSON Lines for structured outputs or validation, in WebAssembly",
   "keywords": [
     "json",
@@ -23,7 +23,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=26.13.0"
+    "node": ">=26.13.1"
   },
   "sideEffects": false,
   "exports": {
@@ -40,12 +40,12 @@
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "^12.15.0",
+      "version": "12.25.1",
       "onFail": "download"
     },
     "runtime": {
       "name": "node",
-      "version": "^26.13.0",
+      "version": "26.14.0",
       "onFail": "error"
     }
   }

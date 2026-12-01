@@ -52,13 +52,14 @@ impl Node {
         };
     }
 
-    pub fn prop(&mut self, name: &str, stamp: u32) -> &mut Prop {
+    pub fn prop_index(&mut self, name: &str, stamp: u32, remaining: &mut usize) -> Option<usize> {
         let guess = self.next;
         let position = if self.props.get(guess).is_some_and(|prop| &*prop.name == name) {
             guess
         } else if let Some(&position) = self.index.get(name) {
             position
         } else {
+            *remaining = remaining.checked_sub(1)?;
             let position = self.props.len();
 
             self.props.push(Prop { name: name.into(), count: 0, node: Node::default(), stamp: 0 });
@@ -75,6 +76,6 @@ impl Node {
             prop.count += 1;
         }
 
-        prop
+        Some(position)
     }
 }

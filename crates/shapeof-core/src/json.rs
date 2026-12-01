@@ -1,4 +1,6 @@
-use std::fmt::Write;
+use std::fmt::{self, Write};
+
+use crate::MAX_REPORT_BYTES;
 
 const LINE: usize = 60;
 
@@ -10,26 +12,32 @@ pub enum Value {
     Map(Vec<(String, Value)>),
 }
 
-pub fn quote(text: &str, out: &mut String) {
-    out.push('"');
-
-    for char in text.chars() {
-        match char {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0'..='\u{1F}' => {
-                let _ = write!(out, "\\u{:04x}", u32::from(char));
+pub fn quote(text: &str, out: &mut impl Write) -> fmt::Result {
+    out.write_char('"')?;
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let escaped = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            8 => "\\b",
+            12 => "\\f",
+            10 => "\\n",
+            13 => "\\r",
+            9 => "\\t",
+            0..=31 => {
+                out.write_str(&text[start..index])?;
+                write!(out, "\\u{byte:04x}")?;
+                start = index + 1;
+                continue;
             }
-            _ => out.push(char),
-        }
+            _ => continue,
+        };
+        out.write_str(&text[start..index])?;
+        out.write_str(escaped)?;
+        start = index + 1;
     }
-
-    out.push('"');
+    out.write_str(&text[start..])?;
+    out.write_char('"')
 }
 
 fn inline(items: &[Value]) -> Option<String> {
@@ -40,79 +48,91 @@ fn inline(items: &[Value]) -> Option<String> {
             return None;
         };
 
+        if text.contains('"') || text.encode_utf16().take(LINE + 1).count() > LINE {
+            return None;
+        }
+
         if index > 0 {
             line.push_str(", ");
         }
 
-        let start = line.len();
-
-        quote(text, &mut line);
-
-        if line[start + 1..line.len() - 1].contains('"') {
+        quote(text, &mut line).ok()?;
+        if line.encode_utf16().count() >= LINE {
             return None;
         }
     }
 
     line.push(']');
-    (line.encode_utf16().count() <= LINE).then_some(line)
+    Some(line)
 }
 
-fn write(value: &Value, indent: usize, out: &mut String) {
-    let pad = |out: &mut String, depth: usize| {
-        out.push('\n');
-        out.extend(std::iter::repeat_n(' ', depth));
+fn write(value: &Value, indent: usize, out: &mut BoundedText) -> fmt::Result {
+    let pad = |out: &mut BoundedText, depth: usize| {
+        writeln!(out)?;
+        write!(out, "{:width$}", "", width = depth)
     };
 
     match value {
-        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Text(text) => quote(text, out),
-        Value::List(items) if items.is_empty() => out.push_str("[]"),
-        Value::Map(entries) if entries.is_empty() => out.push_str("{}"),
+        Value::Bool(flag) => out.write_str(if *flag { "true" } else { "false" })?,
+        Value::Text(text) => quote(text, out)?,
+        Value::List(items) if items.is_empty() => out.write_str("[]")?,
+        Value::Map(entries) if entries.is_empty() => out.write_str("{}")?,
         Value::List(items) => {
             if let Some(line) = inline(items) {
-                out.push_str(&line);
-                return;
+                return out.write_str(&line);
             }
 
-            out.push('[');
+            out.write_char('[')?;
 
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    out.write_char(',')?;
                 }
 
-                pad(out, indent + 2);
-                write(item, indent + 2, out);
+                pad(out, indent + 2)?;
+                write(item, indent + 2, out)?;
             }
 
-            pad(out, indent);
-            out.push(']');
+            pad(out, indent)?;
+            out.write_char(']')?;
         }
         Value::Map(entries) => {
-            out.push('{');
+            out.write_char('{')?;
 
             for (index, (key, item)) in entries.iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    out.write_char(',')?;
                 }
 
-                pad(out, indent + 2);
-                quote(key, out);
-                out.push_str(": ");
-                write(item, indent + 2, out);
+                pad(out, indent + 2)?;
+                quote(key, out)?;
+                out.write_str(": ")?;
+                write(item, indent + 2, out)?;
             }
 
-            pad(out, indent);
-            out.push('}');
+            pad(out, indent)?;
+            out.write_char('}')?;
         }
+    }
+    Ok(())
+}
+
+struct BoundedText(String);
+
+impl Write for BoundedText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.len() > MAX_REPORT_BYTES - self.0.len() {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
     }
 }
 
-pub fn pretty(value: &Value) -> String {
-    let mut out = String::new();
-
-    write(value, 0, &mut out);
-    out
+pub fn pretty(value: &Value) -> Option<String> {
+    let mut out = BoundedText(String::new());
+    write(value, 0, &mut out).ok()?;
+    Some(out.0)
 }
 
 #[cfg(test)]
@@ -133,7 +153,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            pretty(&value),
+            pretty(&value).unwrap(),
             "{\n  \"type\": [\"string\", \"null\"],\n  \"required\": [],\n  \"properties\": {},\n  \"say \\\"hi\\\"\\n\": [\n    \"a\\\"b\",\n    \"c\"\n  ]\n}"
         );
     }
@@ -142,6 +162,6 @@ mod tests {
     fn long_lists_stay_in_a_column() {
         let names: Vec<Value> = (0..10).map(|index| text(&format!("property{index}"))).collect();
 
-        assert!(pretty(&Value::List(names)).starts_with("[\n  \"property0\","));
+        assert!(pretty(&Value::List(names)).unwrap().starts_with("[\n  \"property0\","));
     }
 }

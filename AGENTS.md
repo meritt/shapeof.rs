@@ -1,4 +1,4 @@
-# shapeof
+# AGENTS.md
 
 Rust core behind a C ABI, shipped as a crate, a WebAssembly npm package and a Swift package. Design: [docs/architecture.md](docs/architecture.md).
 
@@ -14,7 +14,7 @@ Rust core behind a C ABI, shipped as a crate, a WebAssembly npm package and a Sw
 
 ## Toolchain
 
-rustup (pinned by `rust-toolchain.toml`; not Homebrew `rust`), macOS 26 with Xcode 26, Node.js per `.nvmrc`, pnpm 12, `wasm-opt` from binaryen 133 (`WASM_OPT` overrides the path).
+rustup (pinned by `rust-toolchain.toml`; not Homebrew `rust`), macOS 27 deployment target, Xcode 27.2 pinned by `.xcode-version`, Node.js per `.nvmrc`, pnpm 12, `wasm-opt` from binaryen 133 (`WASM_OPT` overrides the path).
 
 ## Checks
 
@@ -27,65 +27,61 @@ cargo xtask header --check
 cargo deny --locked check
 cargo test --workspace --locked
 cargo package -p shapeof-core --locked
-cargo +nightly-2026-11-01 miri test -p shapeof-ffi --locked
-cargo xtask dist
+cargo +nightly-2026-12-01 miri test -p shapeof-ffi --locked
+cargo xtask dist /tmp/shapeof-release
+cargo xtask pin --check /tmp/shapeof-release
+pnpm --dir testdata/validation install --frozen-lockfile --ignore-scripts
+node --test testdata/validation/plain.test.js
 ```
 
-CI runs the same set and `cargo semver-checks` against the last release: `.github/workflows/ci.yml`.
+CI runs the same checks and scans the commits added by the PR or push.
 
 ## Rules
 
-- `include/shapeof.h`, `shapeof-ffi` and the wasm32 offsets in `packages/npm/shapeof.js` change together; `cargo xtask header` regenerates the header.
+- `include/shapeof.h`, `shapeof-ffi` and the wasm32 offsets and input limit in `packages/npm/shapeof.js` change together; `cargo xtask header` regenerates the header.
 - The macOS floor changes together in `Package.swift` and `MACOS` in `xtask`.
 - `testdata/cases.json` holds the expected reports, written from intended behaviour; a case changes only with the behaviour it pins. `SHAPEOF_CORPUS` overrides its path.
+- The only product client is simonenko.su `/tools/json-schema/`; its page sets the API, report format, limits and acceptance criteria.
 - A schema never rejects its own examples: a string format is emitted only when every value matches it.
 - No comments in code beyond `SAFETY:` notes, `# Safety` sections and constraints the code cannot express; design goes to `docs/architecture.md`.
 - Commit messages: one Russian line, present-tense verb.
 
 ## Release
 
-1. Set `version` in `Cargo.toml` (`[workspace.package]`) and `packages/npm/package.json`; merge to `main`.
-2. Take the release set CI built for that commit and pin it:
+1. On the version branch, update the workspace and npm versions and the corresponding lockfile and Swift source version. Use the Rust and Node tools pinned in the repository, Binaryen 133 and Xcode 27.2. Build in an empty destination. This tests the packaged consumers and pins the real Swift ZIP in `Package.swift`.
 
    ```bash
-   gh run download <run-id> --repo meritt/shapeof.rs --name release-set --dir /tmp/shapeof-set
+   cargo xtask dist --pin /tmp/shapeof-release
+   cargo xtask pin --check /tmp/shapeof-release
    ```
 
-   ```bash
-   cargo xtask pin /tmp/shapeof-set
-   ```
+   With another Xcode version, download the PR's `candidate-set` from its macOS build, then run `cargo xtask pin <download-directory>`. The PR uploads the tested candidate before comparing its ZIP with the tracked pin. Include the pin and the version in the same PR.
 
-3. Merge the pin to `main`, tag it and push the tag:
+2. Merge the green PR. Wait for the push workflow on the merged SHA to finish. A successful main build provides `release-set` for seven days. To measure feedback time including queueing, compare `createdAt` and `updatedAt` of the completed CI run (`gh run view <run-id> --json createdAt,updatedAt`). The target is ten minutes.
 
-   ```bash
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   ```
+3. Tag the exact green SHA. The release workflow downloads that commit's main-push artifact, checks its files, versions, Swift pin and checksums, and verifies all assets again after publishing the immutable release. GitHub Packages receives the same npm tarball.
 
    ```bash
+   git tag -a vX.Y.Z <green-main-sha> -m "vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
-4. Once the Release workflow is green, publish the released tarball and the tagged crate:
+4. Once the release is green, the owner publishes the released npm archive and the crate from the clean tagged checkout. Use a short-lived npm token scoped to `@meritt/shapeof-wasm` and a crates.io token scoped to publishing `shapeof-core`. Store credentials in the OS keychain or the owner's password manager.
 
    ```bash
    gh release download vX.Y.Z --repo meritt/shapeof.rs --pattern shapeof-vX.Y.Z-npm.tgz --dir /tmp/shapeof-npm
-   ```
-
-   ```bash
+   gh release verify-asset vX.Y.Z /tmp/shapeof-npm/shapeof-vX.Y.Z-npm.tgz --repo meritt/shapeof.rs
    pnpm publish /tmp/shapeof-npm/shapeof-vX.Y.Z-npm.tgz --access public
+   git checkout --detach vX.Y.Z
+   cargo publish -p shapeof-core --locked
    ```
 
-   ```bash
-   git checkout vX.Y.Z && cargo publish -p shapeof-core --locked
-   ```
+Repository settings must enable immutable releases and protect `main` and release tags. Give the repository's workflow token package write access to `@meritt/shapeof-wasm` on GitHub Packages.
 
-Repository settings: immutable releases enabled.
-
-Recovery:
-
-| Failed at | Action |
+| Failure | Recovery |
 |---|---|
-| Identity, Gates, Build | rerun; for a code fix delete the tag (`git push origin :refs/tags/vX.Y.Z`), fix on `main`, tag again |
-| Draft, Readback, Publish | `gh release delete vX.Y.Z --repo meritt/shapeof.rs --yes`, rerun |
-| Immutability | rerun the failed job |
-| Published release is wrong | release the next patch version |
+| Missing main build or expired artifact | Rerun CI on the exact main SHA. Once green, rerun the tag workflow. |
+| Incorrect candidate, version or Swift pin | Correct it in the version branch before tagging. If a tag already exists, release the corrected commit under a fresh version. |
+| Interrupted draft upload or publication | Rerun the workflow. It can complete the draft and compares every downloaded asset with the verified set. Inspect and remove unexpected draft assets before retrying. |
+| Attestation still pending, registry unavailable, or package access denied | Resolve the specific error and rerun the failed job. An already-published npm version must have the same SHA-512 integrity as the verified tarball. |
+| Incorrect immutable release or published package | Fix the source and release a new version. |
