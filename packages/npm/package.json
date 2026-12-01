@@ -1,6 +1,6 @@
 {
   "name": "@meritt/shapeof-wasm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Infers JSON Schema 2020-12 from examples of JSON, loose JSON or JSON Lines for structured outputs or validation, in WebAssembly",
   "keywords": [
     "json",

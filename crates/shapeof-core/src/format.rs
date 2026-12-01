@@ -196,7 +196,7 @@ fn email(value: &str) -> bool {
     let label = |text: &str| {
         let bytes = text.as_bytes();
 
-        !bytes.is_empty()
+        (1..=63).contains(&bytes.len())
             && bytes[0].is_ascii_alphanumeric()
             && bytes[bytes.len() - 1].is_ascii_alphanumeric()
             && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
@@ -218,95 +218,62 @@ fn uri(value: &str) -> bool {
         return false;
     };
 
-    let scheme_ok = scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte));
-
-    if !scheme_ok || rest.is_empty() || !uri_chars(rest) {
-        return false;
-    }
-
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-
-    if host_port.contains('@') {
-        return false;
-    }
-
-    let (host, port) = if let Some(literal) = host_port.strip_prefix('[') {
-        let Some((address, after)) = literal.split_once(']') else {
-            return false;
-        };
-
-        if address.parse::<Ipv6Addr>().is_err() {
-            return false;
-        }
-
-        match after {
-            "" => ("[]", None),
-            _ => match after.strip_prefix(':') {
-                Some(port) => ("[]", Some(port)),
-                None => return false,
-            },
-        }
-    } else {
-        match host_port.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (host_port, None),
-        }
-    };
-
-    if host != "[]" && host.contains(['[', ']', ':']) {
-        return false;
-    }
-
-    if let Some(port) = port
-        && !port.is_empty()
-        && digits(port.as_bytes()).is_none_or(|number| number > 65535 || port.len() > 5)
+    if !scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte))
+        || rest.is_empty()
     {
         return false;
     }
 
-    let special = ["http", "https", "ws", "wss", "ftp"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
+    let (before_fragment, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let (before_query, query) = before_fragment.split_once('?').unwrap_or((before_fragment, ""));
+    let (authority, path) = before_query.split_once('/').unwrap_or((before_query, ""));
+    if !uri_chars(path, b":@/") || !uri_chars(query, b":@/?") || !uri_chars(fragment, b":@/?") {
+        return false;
+    }
 
+    let (userinfo, host_port) = authority.split_once('@').unwrap_or(("", authority));
+    if !uri_chars(userinfo, b":") {
+        return false;
+    }
+    if let Some(literal) = host_port.strip_prefix('[') {
+        let Some((address, tail)) = literal.split_once(']') else {
+            return false;
+        };
+        return address.parse::<Ipv6Addr>().is_ok()
+            && (tail.is_empty() || tail.strip_prefix(':').is_some_and(valid_port));
+    }
+
+    let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+    if !uri_chars(host, b"") || !valid_port(port) {
+        return false;
+    }
+    let special = ["http", "https", "ws", "wss", "ftp"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
     !special || (!host.is_empty() && special_host(host))
 }
 
-fn uri_chars(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
+fn valid_port(port: &str) -> bool {
+    port.is_empty() || (port.len() <= 5 && digits(port.as_bytes()).is_some_and(|port| port <= 65_535))
+}
 
-    while index < bytes.len() {
-        let byte = bytes[index];
-
+fn uri_chars(text: &str, extra: &[u8]) -> bool {
+    let mut chars = text.bytes();
+    while let Some(byte) = chars.next() {
         if byte == b'%' {
-            if !(bytes.get(index + 1).is_some_and(u8::is_ascii_hexdigit)
-                && bytes.get(index + 2).is_some_and(u8::is_ascii_hexdigit))
+            if !chars.next().is_some_and(|digit| digit.is_ascii_hexdigit())
+                || !chars.next().is_some_and(|digit| digit.is_ascii_hexdigit())
             {
                 return false;
             }
-
-            index += 3;
-            continue;
-        }
-
-        if !(byte.is_ascii_alphanumeric() || b"_-.~!$&'()*+,;=:@/?#[]".contains(&byte)) {
+        } else if !(byte.is_ascii_alphanumeric() || b"_-.~!$&'()*+,;=".contains(&byte) || extra.contains(&byte)) {
             return false;
         }
-
-        index += 1;
     }
-
     true
 }
 
 fn special_host(host: &str) -> bool {
-    if host == "[]" {
-        return true;
-    }
-
-    let labels: Vec<&str> = host.split('.').collect();
-    let last = labels.iter().rev().find(|label| !label.is_empty()).copied().unwrap_or("");
+    let last = host.rsplit('.').find(|label| !label.is_empty()).unwrap_or("");
     let numeric = !last.is_empty()
         && (last.bytes().all(|byte| byte.is_ascii_digit())
             || last.len() > 1
@@ -361,6 +328,7 @@ mod tests {
         assert_eq!(check("alexey@localhost"), None);
         assert_eq!(check("alexey@-simonenko.dev"), None);
         assert_eq!(check(&format!("{}@simonenko.dev", "a".repeat(65))), None);
+        assert_eq!(check(&format!("alexey@{}.dev", "a".repeat(64))), None);
     }
 
     #[test]
@@ -392,5 +360,30 @@ mod tests {
         assert_eq!(check("file:///etc/hosts"), Some("uri"));
         assert_eq!(check("mailto:alexey@simonenko.dev"), None);
         assert_eq!(check("simonenko.xyz/blog"), None);
+    }
+
+    #[test]
+    fn uri_component_boundaries() {
+        for value in [
+            "https://user%40name:pw@[2001:db8::1]:65535/a%23b?q=?#frag/?",
+            "ftp://example.org:0/",
+            "example://user@example%2Eorg/",
+        ] {
+            assert_eq!(check(value), Some("uri"), "{value}");
+        }
+        for value in [
+            "https://example.org/a#b#c",
+            "https://first@second@example.org",
+            "https://[::1]tail/",
+            "https://[::1]:65536/",
+            "https://example.org:1000000000000/",
+            "https://example.org:+8/",
+            "https://user%4@example.org/",
+            "https://example.org/path[1]",
+            "https://example.org/?q=[]",
+            "https://example.org/#%x0",
+        ] {
+            assert_eq!(check(value), None, "{value}");
+        }
     }
 }

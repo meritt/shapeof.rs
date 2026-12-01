@@ -1,93 +1,108 @@
 const VERSION = '@VERSION@';
-const STATUS = ['ok', 'invalid_utf8', 'invalid_argument', 'internal'];
 const TARGETS = ['openai', 'anthropic', 'plain'];
-const OK = 0;
-// shapeof_report on wasm32: status, then the report as (pointer, length).
+const STATUS = ['ok', 'invalid_utf8', 'invalid_argument', 'internal'];
+const MAX_INPUT_UNITS = 1_000_000;
 const REPORT_SIZE = 12;
-
-export class ShapeOfError extends Error {
-  constructor(code) {
-    super(code);
-    this.name = 'ShapeOfError';
-    this.code = code;
-  }
-}
-
-export async function load(source = new URL('./shapeof.wasm', import.meta.url)) {
-  const module = await compile(source);
-  const { exports } = await WebAssembly.instantiate(module, {});
-  return new ShapeOf(exports);
-}
-
-async function compile(source) {
-  if (source instanceof WebAssembly.Module) return source;
-  if (typeof source === 'string') source = new URL(source, import.meta.url);
-  if (source instanceof URL) {
-    if (source.protocol === 'file:') {
-      const { readFile } = await import('node:fs/promises');
-      return WebAssembly.compile(await readFile(source));
-    }
-    source = fetch(source);
-  }
-  if (source instanceof Promise || source instanceof Response) {
-    return WebAssembly.compileStreaming(source);
-  }
-  return WebAssembly.compile(source);
-}
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-class ShapeOf {
-  #x;
+class ShapeOfError extends Error {
+  constructor(code, at) {
+    super(code);
+    this.name = 'ShapeOfError';
+    this.code = code;
+    if (at !== undefined) this.at = at;
+  }
+}
 
-  constructor(exports) {
-    this.#x = exports;
-    const version = typeof exports.shapeof_version === 'function' ? this.#cString(exports.shapeof_version()) : '';
-    if (version !== VERSION) throw new ShapeOfError('version');
+function instantiate(module) {
+  try {
+    const { exports } = new WebAssembly.Instance(module, {});
+    const memory = new Uint8Array(exports.memory.buffer);
+    const start = exports.shapeof_version() >>> 0;
+    const end = start + VERSION.length;
+    if (
+      start === 0 || end >= memory.length || memory[end] !== 0 ||
+      decoder.decode(memory.subarray(start, end)) !== VERSION ||
+      ['shapeof_alloc', 'shapeof_dealloc', 'shapeof_infer', 'shapeof_report_free']
+        .some(name => typeof exports[name] !== 'function')
+    ) {
+      throw new ShapeOfError('version');
+    }
+    return exports;
+  } catch (error) {
+    if (error instanceof RangeError || error instanceof WebAssembly.RuntimeError) throw new ShapeOfError('internal');
+    throw new ShapeOfError('version');
+  }
+}
+
+export async function load(module) {
+  if (!(module instanceof WebAssembly.Module)) throw new ShapeOfError('invalid_argument');
+  return new ShapeOf(module);
+}
+
+class ShapeOf {
+  #module;
+  #exports;
+
+  constructor(module) {
+    this.#module = module;
+    this.#exports = instantiate(module);
     this.version = VERSION;
   }
 
-  schema(text, target) {
+  #call(name, ...args) {
+    try {
+      return this.#exports[name](...args);
+    } catch {
+      this.#exports = null;
+      throw new ShapeOfError('internal');
+    }
+  }
+
+  #alloc(length) {
+    if (length === 0) return 0;
+    const pointer = this.#call('shapeof_alloc', length) >>> 0;
+    if (pointer === 0) throw new ShapeOfError('internal');
+    return pointer;
+  }
+
+  shape(text, target) {
     const index = TARGETS.indexOf(target);
     if (typeof text !== 'string' || index < 0) throw new ShapeOfError('invalid_argument');
-    // A lone surrogate has no UTF-8 form; it reads as U+FFFD, like TextEncoder writes it.
-    const bytes = encoder.encode(text);
-    const x = this.#x;
-    const out = x.shapeof_alloc(REPORT_SIZE);
-    if (out === 0) throw new ShapeOfError('internal');
+    if (text.length > MAX_INPUT_UNITS) throw new ShapeOfError('too_large');
+
+    this.#exports ??= instantiate(this.#module);
+    let bytes;
+    let input = 0;
+    let out = 0;
+    let filled = false;
     try {
-      this.#with(bytes, (p, n) => x.shapeof_infer(p, n, index, out));
-      // Read only after the call: memory may have grown and detached old views.
-      const view = new DataView(x.memory.buffer, out, REPORT_SIZE);
+      bytes = encoder.encode(text);
+      input = this.#alloc(bytes.length);
+      out = this.#alloc(REPORT_SIZE);
+      new Uint8Array(this.#exports.memory.buffer).set(bytes, input);
+      this.#call('shapeof_infer', input, bytes.length, index, out);
+      filled = true;
+
+      const memory = this.#exports.memory.buffer;
+      const view = new DataView(memory, out, REPORT_SIZE);
       const status = view.getUint32(0, true);
-      if (status !== OK) throw new ShapeOfError(STATUS[status] ?? 'internal');
-      const report = new Uint8Array(x.memory.buffer, view.getUint32(4, true), view.getUint32(8, true));
+      if (status !== 0) throw new ShapeOfError(STATUS[status] ?? 'internal');
+      const report = new Uint8Array(memory, view.getUint32(4, true), view.getUint32(8, true));
       const result = JSON.parse(decoder.decode(report));
-      x.shapeof_report_free(out);
+      if (typeof result.error === 'string') throw new ShapeOfError(result.error);
+      if (result.error) throw new ShapeOfError('syntax', result.error);
       return result;
+    } catch (error) {
+      if (error instanceof ShapeOfError) throw error;
+      throw new ShapeOfError('internal');
     } finally {
-      x.shapeof_dealloc(out, REPORT_SIZE);
+      if (this.#exports) {
+        if (filled) this.#call('shapeof_report_free', out);
+        if (out) this.#call('shapeof_dealloc', out, REPORT_SIZE);
+        if (input) this.#call('shapeof_dealloc', input, bytes.length);
+      }
     }
-  }
-
-  #with(bytes, use) {
-    const x = this.#x;
-    const n = bytes.length;
-    const p = x.shapeof_alloc(n);
-    if (n > 0 && p === 0) throw new ShapeOfError('invalid_argument');
-    try {
-      new Uint8Array(x.memory.buffer, p, n).set(bytes);
-      return use(p, n);
-    } finally {
-      x.shapeof_dealloc(p, n);
-    }
-  }
-
-  #cString(p) {
-    const memory = new Uint8Array(this.#x.memory.buffer);
-    let end = p;
-    while (memory[end] !== 0) end++;
-    return decoder.decode(memory.subarray(p, end));
   }
 }

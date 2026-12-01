@@ -9,7 +9,8 @@ authors.workspace = true
 repository.workspace = true
 keywords = ["json-schema", "json", "schema", "inference", "jsonl"]
 categories = ["encoding", "parser-implementations"]
-include = ["src/**/*.rs", "Cargo.toml", "LICENSE"]
+readme = "README.md"
+include = ["src/**/*.rs", "Cargo.toml", "LICENSE", "README.md"]
 
 [dependencies]
 ryu-js.workspace = true

@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "cases": [
     {
       "name": "openai makes every property required",
@@ -7,7 +7,7 @@
       "input": "[{\"id\": 1, \"name\": \"a\", \"tags\": []}, {\"id\": 2.5, \"tags\": [\"x\"], \"seen\": \"2026-10-27\"}]",
       "want": {
         "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"id\": {\n      \"type\": \"number\"\n    },\n    \"name\": {\n      \"type\": [\"string\", \"null\"]\n    },\n    \"tags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"seen\": {\n      \"type\": [\"string\", \"null\"],\n      \"format\": \"date\"\n    }\n  },\n  \"required\": [\"id\", \"name\", \"tags\", \"seen\"],\n  \"additionalProperties\": false\n}",
-        "notes": { "empty": [], "unions": 2, "optional": 0, "depth": 1, "properties": 4, "names": 14, "rootObject": true }
+        "notes": { "empty": [], "unionNodes": 2, "optional": 0, "schemaDepth": 2, "properties": 4, "names": 14, "rootObject": true }
       }
     },
     {
@@ -16,7 +16,7 @@
       "input": "{\"a\": 1, \"b\": {\"c\": \"https://simonenko.xyz/\"}}\n{\"a\": null}",
       "want": {
         "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"a\": {\n      \"type\": [\"integer\", \"null\"]\n    },\n    \"b\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"c\": {\n          \"type\": \"string\",\n          \"format\": \"uri\"\n        }\n      },\n      \"required\": [\"c\"],\n      \"additionalProperties\": false\n    }\n  },\n  \"required\": [\"a\"],\n  \"additionalProperties\": false\n}",
-        "notes": { "empty": [], "unions": 1, "optional": 1, "depth": 2, "properties": 3, "names": 3, "rootObject": true }
+        "notes": { "empty": [], "unionNodes": 1, "optional": 1, "schemaDepth": 2, "properties": 3, "names": 3, "rootObject": true }
       }
     },
     {
@@ -25,7 +25,7 @@
       "input": "[{\"v\": 1}, {\"v\": \"x\"}, {\"v\": {\"w\": true}}, {\"v\": [1]}]",
       "want": {
         "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"v\": {\n      \"anyOf\": [\n        {\n          \"type\": \"object\",\n          \"properties\": {\n            \"w\": {\n              \"type\": \"boolean\"\n            }\n          },\n          \"required\": [\"w\"],\n          \"additionalProperties\": false\n        },\n        {\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"integer\"\n          }\n        },\n        {\n          \"type\": [\"string\", \"integer\"]\n        }\n      ]\n    }\n  },\n  \"required\": [\"v\"],\n  \"additionalProperties\": false\n}",
-        "notes": { "empty": [], "unions": 1, "optional": 0, "depth": 2, "properties": 2, "names": 2, "rootObject": true }
+        "notes": { "empty": [], "unionNodes": 2, "optional": 0, "schemaDepth": 2, "properties": 2, "names": 2, "rootObject": true }
       }
     },
     {
@@ -34,7 +34,7 @@
       "input": "{\"a\": {\"b\": []}, \"c\": [[]]}",
       "want": {
         "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"a\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"b\": {\n          \"type\": \"array\",\n          \"items\": {}\n        }\n      },\n      \"required\": [\"b\"],\n      \"additionalProperties\": false\n    },\n    \"c\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"array\",\n        \"items\": {}\n      }\n    }\n  },\n  \"required\": [\"a\", \"c\"],\n  \"additionalProperties\": false\n}",
-        "notes": { "empty": [["a", "b", "[]"], ["c", "[]", "[]"]], "unions": 0, "optional": 0, "depth": 2, "properties": 3, "names": 3, "rootObject": true }
+        "notes": { "empty": [["a", "b", "[]"], ["c", "[]", "[]"]], "unionNodes": 0, "optional": 0, "schemaDepth": 3, "properties": 3, "names": 3, "rootObject": true }
       }
     },
     {
@@ -43,7 +43,7 @@
       "input": "[{\"a\": 1}, {\"a\": 2}]",
       "want": {
         "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"array\",\n  \"items\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"a\": {\n        \"type\": \"integer\"\n      }\n    },\n    \"required\": [\"a\"]\n  }\n}",
-        "notes": { "empty": [], "unions": 0, "optional": 0, "depth": 2, "properties": 1, "names": 1, "rootObject": false }
+        "notes": { "empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 2, "properties": 1, "names": 1, "rootObject": false }
       }
     },
     {
@@ -52,7 +52,7 @@
       "input": "{a: 'x', b: [1, 2.5,], // c\n c: undefined, d: NaN, e: 0x10};",
       "want": {
         "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"a\": {\n      \"type\": \"string\"\n    },\n    \"b\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"number\"\n      }\n    },\n    \"c\": {\n      \"type\": \"null\"\n    },\n    \"d\": {\n      \"type\": \"number\"\n    },\n    \"e\": {\n      \"type\": \"integer\"\n    }\n  },\n  \"required\": [\"a\", \"b\", \"c\", \"d\", \"e\"]\n}",
-        "notes": { "empty": [], "unions": 0, "optional": 0, "depth": 1, "properties": 5, "names": 5, "rootObject": true }
+        "notes": { "empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 2, "properties": 5, "names": 5, "rootObject": true }
       }
     },
     {
@@ -61,7 +61,7 @@
       "input": "{\"id\": \"0b5c2a8e-7f1d-4c3e-9a6b-2d4f8e1c7a90\", \"mail\": \"me@mail.ru\", \"ip\": \"192.168.0.1\", \"at\": \"10:00:00Z\"}",
       "want": {
         "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"id\": {\n      \"type\": \"string\",\n      \"format\": \"uuid\"\n    },\n    \"mail\": {\n      \"type\": \"string\",\n      \"format\": \"email\"\n    },\n    \"ip\": {\n      \"type\": \"string\",\n      \"format\": \"ipv4\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"time\"\n    }\n  },\n  \"required\": [\"id\", \"mail\", \"ip\", \"at\"]\n}",
-        "notes": { "empty": [], "unions": 0, "optional": 0, "depth": 1, "properties": 4, "names": 10, "rootObject": true }
+        "notes": { "empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 1, "properties": 4, "names": 10, "rootObject": true }
       }
     },
     {
@@ -70,21 +70,21 @@
       "input": "\"text\"",
       "want": {
         "schema": "{\n  \"type\": \"string\"\n}",
-        "notes": { "empty": [], "unions": 0, "optional": 0, "depth": 0, "properties": 0, "names": 0, "rootObject": false }
+        "notes": { "empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false }
       }
     },
     {
       "name": "a missing colon",
       "target": "openai",
       "input": "{\"a\" 1}",
-      "want": { "error": { "reason": "ожидалось двоеточие после имени свойства", "line": 1, "column": 6, "source": "{\"a\" 1}" } }
+      "want": { "code": "syntax", "at": { "reason": "ожидалось двоеточие после имени свойства", "line": 1, "column": 6, "source": "{\"a\" 1}" } }
     },
     {
       "name": "a broken line of JSON Lines",
       "target": "openai",
       "input": "{\"a\": 1}\n{\"a\": }",
       "want": {
-        "error": {
+        "code": "syntax", "at": {
           "reason": "ожидалось значение: строка, число, объект, массив, true, false или null",
           "line": 2,
           "column": 7,
@@ -96,7 +96,124 @@
       "name": "nesting deeper than the limit",
       "target": "plain",
       "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
-      "want": { "error": "depth" }
+      "want": { "code": "depth" }
+    },
+    {
+      "name": "decimal fraction beyond binary64 precision",
+      "target": "plain",
+      "input": "1.0000000000000001",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"number\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "fraction near a large integer",
+      "target": "plain",
+      "input": "1000000000000000.01",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"number\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "integral decimal exponents in JSON Lines",
+      "target": "plain",
+      "input": "1.500e1\n900000e-5",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"integer\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "second fragment delimiter prevents uri format",
+      "target": "plain",
+      "input": "\"https://example.org/a#b#c\"",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"string\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "absolute uri with RFC 3986 components",
+      "target": "plain",
+      "input": "\"https://user@example.org/a%20b?q=x#part?two\"",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"string\",\n  \"format\": \"uri\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "bracketed IPv6 authority",
+      "target": "plain",
+      "input": "\"https://[2001:db8::1]:65535/a\"",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"string\",\n  \"format\": \"uri\"\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 0, "properties": 0, "names": 0, "rootObject": false}
+      }
+    },
+    {
+      "name": "depth includes each array",
+      "target": "anthropic",
+      "input": "{\"items\":[[[1]]]}",
+      "want": {
+        "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"items\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"array\",\n        \"items\": {\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"integer\"\n          }\n        }\n      }\n    }\n  },\n  \"required\": [\"items\"],\n  \"additionalProperties\": false\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 4, "properties": 1, "names": 5, "rootObject": true}
+      }
+    },
+    {
+      "name": "distinct bigint property names",
+      "target": "plain",
+      "input": "{9007199254740992n:true,9007199254740993n:1}",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"9007199254740992\": {\n      \"type\": \"boolean\"\n    },\n    \"9007199254740993\": {\n      \"type\": \"integer\"\n    }\n  },\n  \"required\": [\"9007199254740992\", \"9007199254740993\"]\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 1, "properties": 2, "names": 32, "rootObject": true}
+      }
+    },
+    {
+      "name": "syntax column counts Unicode scalar values",
+      "target": "plain",
+      "input": "{\"😀\" 1}",
+      "want": {
+        "code": "syntax",
+        "at": {"reason": "ожидалось двоеточие после имени свойства", "line": 1, "column": 6, "source": "{\"😀\" 1}"}
+      }
+    },
+    {
+      "name": "valid document after input error",
+      "target": "plain",
+      "input": "{\"😀\":true}",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"😀\": {\n      \"type\": \"boolean\"\n    }\n  },\n  \"required\": [\"😀\"]\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 1, "properties": 1, "names": 2, "rootObject": true}
+      }
+    },
+    {
+      "name": "unpaired high surrogate in a property name",
+      "target": "plain",
+      "input": "{\"😀\\uD800\":0,\"�\":1}",
+      "want": {
+        "code": "syntax",
+        "at": {"reason": "непарный суррогат в имени свойства", "line": 1, "column": 4, "source": "{\"😀\\uD800\":0,\"�\":1}"}
+      }
+    },
+    {
+      "name": "unpaired low surrogate on the second JSON line",
+      "target": "plain",
+      "input": "{}\n{\"\\uDC00\":0}",
+      "want": {
+        "code": "syntax",
+        "at": {"reason": "непарный суррогат в имени свойства", "line": 2, "column": 3, "source": "{\"\\uDC00\":0}"}
+      }
+    },
+    {
+      "name": "paired escapes and literal replacement characters remain distinct",
+      "target": "plain",
+      "input": "{\"\\uD83D\\uDE00\":1,\"�\":true}\n{\"😀\":2,\"\\uFFFD\":false}",
+      "want": {
+        "schema": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"😀\": {\n      \"type\": \"integer\"\n    },\n    \"�\": {\n      \"type\": \"boolean\"\n    }\n  },\n  \"required\": [\"😀\", \"�\"]\n}",
+        "notes": {"empty": [], "unionNodes": 0, "optional": 0, "schemaDepth": 1, "properties": 2, "names": 3, "rootObject": true}
+      }
     }
   ]
 }

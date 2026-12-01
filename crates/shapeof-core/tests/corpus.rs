@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use shapeof_core::{Target, report};
 
 fn corpus() -> Value {
@@ -9,7 +9,7 @@ fn corpus() -> Value {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let corpus: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
-    assert_eq!(corpus["format"], 1, "{}: corpus format", path.display());
+    assert_eq!(corpus["format"], 2, "{}: corpus format", path.display());
     corpus
 }
 
@@ -35,6 +35,11 @@ fn corpus_cases() {
         let got: Value =
             serde_json::from_str(&report(input, target(case["target"].as_str().expect("target")))).expect("JSON");
 
-        assert_eq!(got, case["want"], "{name}");
+        let result = match &got["error"] {
+            Value::String(code) => json!({ "code": code }),
+            at @ Value::Object(_) => json!({ "code": "syntax", "at": at }),
+            _ => got,
+        };
+        assert_eq!(result, case["want"], "{name}");
     }
 }
