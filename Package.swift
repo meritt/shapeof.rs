@@ -2,7 +2,7 @@
 import Foundation
 import PackageDescription
 
-let release: (url: String, checksum: String)? = (url: "https://github.com/meritt/shapeof.rs/releases/download/v0.1.0/shapeof-v0.1.0-xcframework.zip", checksum: "4e094b0f0836a80e7134282456c91dab9889a073e81da78fcbd4c60b1e504bf5")
+let release: (url: String, checksum: String)? = (url: "https://github.com/meritt/shapeof.rs/releases/download/v0.2.0/shapeof-v0.2.0-xcframework.zip", checksum: "aebb2f99a108ef4c7e01fdd663fac60a1a4988f66fbf0b308fbc7be9c2378465")
 
 let local = "packages/swift/ShapeOfFFI.xcframework"
 let ffi: Target
